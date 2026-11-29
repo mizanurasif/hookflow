@@ -1,0 +1,204 @@
+package handler
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"hookflow/internal/models"
+	"hookflow/internal/store"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+)
+
+type Handler struct {
+	store *store.MemoryStore
+}
+
+// New creates a Handler that uses the given store.
+func New(s *store.MemoryStore) *Handler {
+	return &Handler{store: s}
+}
+
+func (h *Handler) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID, middleware.Recoverer)
+
+	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "storage": "memory"})
+	})
+
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Post("/webhooks", h.createWebhook)
+		r.Get("/webhooks", h.listWebhooks)
+		r.Get("/webhooks/{id}", h.getWebhook)
+		r.Patch("/webhooks/{id}", h.setWebhookEnabled)
+		r.Delete("/webhooks/{id}", h.deleteWebhook)
+
+		r.Post("/events", h.createEvent)
+		r.Get("/events", h.listEvents)
+		r.Get("/events/{id}/deliveries", h.listEventDeliveries)
+
+		r.Get("/deliveries/{id}", h.deliveryWithAttempts)
+		r.Post("/deliveries/{id}/retry", h.deliveryWithRetries)
+
+	})
+	return r
+}
+
+// ---------- webhooks ----------
+
+type createWebhookRequest struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// Only the create response includes the secret. The receiver needs it to verify signatures.
+type createWebhookResponse struct {
+	models.Webhook
+	Secret string `json:"secret"`
+}
+
+func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
+	// 1. Make an empty struct to hold the input.
+	var req createWebhookRequest
+
+	// 2. Read the JSON body into req.
+	//    {"name":"Orders","url":"http://x.com"} → req.Name="Orders", req.URL="http://x.com"
+	//    If the JSON is broken (or bigger than 1 MB), answer 400 and stop.
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// 3. Remove spaces at the start and end of the name.
+	//    "  Orders  " → "Orders", and "   " → ""
+	req.Name = strings.TrimSpace(req.Name)
+	// 4. Name must not be empty. If it is, answer 400 and stop.
+	if req.Name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	// 5. URL must look like http://... or https://... with a host.
+	//    If not, answer 400 and stop.
+	if !validURL(req.URL) {
+		writeError(w, http.StatusBadRequest, "url must be a valid http or https URL")
+		return
+	}
+	// 6. All input is valid. Make a random secret, e.g. "whsec_LLTGRZKAJG...".
+	//    Later it is used to sign each delivery so the receiver can trust it.
+	secret := "whsec_" + rand.Text() // random, unguessable
+	// 7. Save the webhook in the store (the slice).
+	//    The store adds ID, Enabled=true and CreatedAt, and returns the full webhook.
+	wh := h.store.CreateWebhook(req.Name, req.URL, secret)
+	// 8. Answer 201 Created with the webhook AND its secret.
+	//    This is the only time the secret is shown, so the client must save it.
+	writeJSON(w, http.StatusCreated, createWebhookResponse{Webhook: wh, Secret: wh.Secret})
+}
+
+func (h *Handler) listWebhooks(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.store.ListWebhooks())
+}
+
+func (h *Handler) getWebhook(w http.ResponseWriter, r *http.Request) {
+	wh, err := h.store.GetWebhook(chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreError(w, err) // unknown id → 404
+		return
+	}
+	writeJSON(w, http.StatusOK, wh)
+}
+
+// *bool (pointer) so we can tell "enabled": false apart from "enabled" missing.
+type setEnabledRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// setWebhookEnabled handles PATCH /webhooks/{id} with {"enabled": true|false}.
+func (h *Handler) setWebhookEnabled(w http.ResponseWriter, r *http.Request) {
+	var req setEnabledRequest
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "enabled is required (true or false)")
+		return
+	}
+
+	wh, err := h.store.SetWebhookEnabled(chi.URLParam(r, "id"), *req.Enabled)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, wh)
+}
+
+func (h *Handler) deleteWebhook(w http.ResponseWriter, r *http.Request) {
+	if err := h.store.DeleteWebhook(chi.URLParam(r, "id")); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent) // 204 = done, nothing to send back
+}
+
+/*-----------Events-------------*/
+type createEventRequest struct {
+	EventType string          `json:"event_type"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func (h *Handler) createEvent(w http.ResponseWriter, r *http.Request) {
+	var req createEventRequest
+	if err := readJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.EventType = strings.TrimSpace(req.EventType)
+	if req.EventType == "" {
+		writeError(w, http.StatusBadRequest, "event_type is required")
+		return
+	}
+	// A missing payload is empty; "payload": null is stored as the text "null".
+	if len(req.Payload) == 0 || string(req.Payload) == "null" {
+		writeError(w, http.StatusBadRequest, "payload is required")
+		return
+	}
+	event, n := h.store.CreateEvent(req.EventType, req.Payload)
+	// 202 Accepted = saved now, delivered later by the worker.
+	writeJSON(w, http.StatusAccepted, map[string]any{"event": event, "deliveries_created": n})
+}
+
+func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, h.store.ListEvents())
+}
+
+func (h *Handler) listEventDeliveries(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := h.store.GetEvent(id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, h.store.ListDeliveriesForEvent(id))
+}
+
+func (h *Handler) deliveryWithAttempts(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	d, err := h.store.GetDelivery(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"delivery": d, "attempts": h.store.GetDeliveryAttempt(id)})
+}
+
+func (h *Handler) deliveryWithRetries(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	d, err := h.store.RetryDelivery(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+
+}
