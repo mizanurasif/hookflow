@@ -17,7 +17,7 @@ import (
 
 // Pool is a group of workers that share one store and one HTTP client.
 type Pool struct {
-	store   *store.MemoryStore
+	store   store.Store
 	client  *http.Client
 	workers int
 }
@@ -25,7 +25,7 @@ type Pool struct {
 const maxResponseBody = 4 << 10
 
 // NewPool creates a pool with the given number of workers.
-func NewPool(s *store.MemoryStore, workers int) *Pool {
+func NewPool(s store.Store, workers int) *Pool {
 	//http.Client is the struct used to send HTTP requests and receive responses, offering much greater control over timeouts,
 	//redirects, and connection pooling than basic helper functions like http.Get.
 	//Always configure a custom http.Client with explicit timeouts in production, because http.DefaultClient has no timeout and can hang indefinitely.
@@ -85,20 +85,23 @@ func (p *Pool) loop(ctx context.Context, id int) {
 
 func (p *Pool) process(ctx context.Context, workerID int, job models.DeliveryJob) {
 
+	// Measure how long the receiver takes to answer.
+	start := time.Now()
 	statusCode, responseBody, retryAfter, err := p.send(ctx, job)
+	durationMs := time.Since(start).Milliseconds()
 
 	status, nextAttemptAt := Decide(job.Attempt, job.MaxAttempts, statusCode, err, retryAfter, time.Now().UTC())
 	var codePtr *int
 	var bodyPtr, errPtr *string
 	msg := ""
 	if err != nil {
-		msg := err.Error()
-		errPtr = &msg // no answer: only the error
+		msg = err.Error() // "=" not ":=", so we fill the msg above (used in the log)
+		errPtr = &msg     // no answer: only the error
 	} else {
 		codePtr = &statusCode // got an answer: code + body
 		bodyPtr = &responseBody
 	}
-	if err := p.store.SaveResult(job.DeliveryID, status, codePtr, nextAttemptAt, bodyPtr, errPtr); err != nil {
+	if err := p.store.SaveResult(job.DeliveryID, status, codePtr, nextAttemptAt, bodyPtr, errPtr, durationMs); err != nil {
 		slog.Warn("could not save result", "delivery_id", job.DeliveryID, "error", err)
 		return
 	}
@@ -111,6 +114,7 @@ func (p *Pool) process(ctx context.Context, workerID int, job models.DeliveryJob
 		"attempt", job.Attempt,
 		"status_code", statusCode,
 		"result", status,
+		"duration_ms", durationMs,
 		"error", msg,
 	)
 }

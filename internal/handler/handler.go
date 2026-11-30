@@ -13,11 +13,11 @@ import (
 )
 
 type Handler struct {
-	store *store.MemoryStore
+	store store.Store
 }
 
 // New creates a Handler that uses the given store.
-func New(s *store.MemoryStore) *Handler {
+func New(s store.Store) *Handler {
 	return &Handler{store: s}
 }
 

@@ -218,7 +218,7 @@ func (s *MemoryStore) RetryDelivery(id string) (models.Delivery, error) {
 	return models.Delivery{}, ErrNotFound
 }
 
-func (s *MemoryStore) SaveResult(deliveryID string, status string, statusCode *int, nextAttemptAt time.Time, responseBody *string, errMsg *string) error {
+func (s *MemoryStore) SaveResult(deliveryID string, status string, statusCode *int, nextAttemptAt time.Time, responseBody *string, errMsg *string, durationMs int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -233,6 +233,7 @@ func (s *MemoryStore) SaveResult(deliveryID string, status string, statusCode *i
 				StatusCode:    statusCode,
 				ResponseBody:  responseBody,
 				Error:         errMsg,
+				DurationMs:    durationMs,
 				AttemptedAt:   now,
 			})
 

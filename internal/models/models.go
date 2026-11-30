@@ -61,5 +61,6 @@ type DeliveryAttempt struct {
 	StatusCode    *int      `json:"status_code"`
 	ResponseBody  *string   `json:"response_body"`
 	Error         *string   `json:"error"`
+	DurationMs    int64     `json:"duration_ms"` // how long the receiver took to answer
 	AttemptedAt   time.Time `json:"attempted_at"`
 }
