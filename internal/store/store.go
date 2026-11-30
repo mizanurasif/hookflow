@@ -16,6 +16,9 @@ import (
 // Every method takes a ctx (so a cancelled request also stops its query)
 // and returns an error (a database can fail: network down, timeout, bad query).
 type Store interface {
+	// Ping checks that storage is reachable (used by /health).
+	Ping(ctx context.Context) error
+
 	// ---------- webhooks ----------
 	CreateWebhook(ctx context.Context, name, url, secret string) (models.Webhook, error)
 	ListWebhooks(ctx context.Context) ([]models.Webhook, error)

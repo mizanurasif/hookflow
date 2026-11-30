@@ -132,3 +132,29 @@ The known-value test matters most. The other tests would still pass if Sign used
 
 To run it:
 go test ./internal/worker -run TestSign -v
+
+
+
+
+
+2. Stuck deliveries
+
+The normal flow of one delivery:
+pending  →  ClaimDue sets "processing"  →  send  →  SaveResult sets success / failed / pending
+
+What a crash does: suppose the app crashes (power cut, Task Manager kill, a panic) after ClaimDue but before SaveResult.
+- The row stays at status = 'processing' in the database.
+- ClaimDue only picks status = 'pending', so no worker will ever take it again.
+- That delivery is stuck forever: never sent, never failed, never retried.
+
+The memory store never had this problem because a crash wiped all the data anyway. Postgres keeps everything, including the half-finished state.
+
+Why Ctrl+C isn't a problem: graceful shutdown waits for the current job to finish (context.WithoutCancel), so the result is always saved. Only a hard crash leaves rows stuck.
+
+The fix: run one SQL statement at startup in main.go, before the workers start:
+UPDATE deliveries SET status = 'pending', next_attempt_at = NOW()
+WHERE status = 'processing'
+- When the app starts, no worker is running yet, so any row in processing must be left over from a crash.
+- Setting it back to pending makes the workers pick it up and send it again.
+
+The side effect: a possible duplicate. Maybe the crash came after the receiver got the webhook but before we saved the result. Then the receiver gets it twice. That's acceptable: it's called at-least-once delivery, and almost every webhook system works this way, including Stripe and GitHub. That's why each request carries the X-HookFlow-Delivery header: the receiver can see it has already handled that delivery ID and ignore the duplicate.

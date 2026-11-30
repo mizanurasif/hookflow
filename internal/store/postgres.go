@@ -18,6 +18,11 @@ func NewPostgresStore(db *sql.DB) *PostgresStore {
 	return &PostgresStore{db: db}
 }
 
+// Ping sends a tiny request to the database to check it is reachable.
+func (s *PostgresStore) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
+}
+
 /*---------------WebHook--------------------*/
 
 // The columns we read for a webhook, in the order scanWebhook expects.

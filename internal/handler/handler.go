@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"hookflow/internal/models"
 	"hookflow/internal/store"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -25,8 +27,21 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.Recoverer)
 
+	// The demo UI. The path is relative to where you run the API (the repo root).
+	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "web/index.html")
+	})
+
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		// Don't wait forever: a health check must answer fast.
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := h.store.Ping(ctx); err != nil {
+			// 503 = the server runs but can't do its job right now.
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "database": "disconnected"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "database": "connected"})
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {
@@ -111,7 +126,11 @@ func (h *Handler) listWebhooks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getWebhook(w http.ResponseWriter, r *http.Request) {
-	wh, err := h.store.GetWebhook(r.Context(), chi.URLParam(r, "id"))
+	id, ok := idParam(w, r) // bad id → 400, store not called
+	if !ok {
+		return
+	}
+	wh, err := h.store.GetWebhook(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, err) // unknown id → 404
 		return
@@ -126,6 +145,10 @@ type setEnabledRequest struct {
 
 // setWebhookEnabled handles PATCH /webhooks/{id} with {"enabled": true|false}.
 func (h *Handler) setWebhookEnabled(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r) // check the id first: no need to read the body if it is bad
+	if !ok {
+		return
+	}
 	var req setEnabledRequest
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -136,7 +159,7 @@ func (h *Handler) setWebhookEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wh, err := h.store.SetWebhookEnabled(r.Context(), chi.URLParam(r, "id"), *req.Enabled)
+	wh, err := h.store.SetWebhookEnabled(r.Context(), id, *req.Enabled)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -145,7 +168,11 @@ func (h *Handler) setWebhookEnabled(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deleteWebhook(w http.ResponseWriter, r *http.Request) {
-	if err := h.store.DeleteWebhook(r.Context(), chi.URLParam(r, "id")); err != nil {
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
+	if err := h.store.DeleteWebhook(r.Context(), id); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -193,7 +220,10 @@ func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listEventDeliveries(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
 	if _, err := h.store.GetEvent(r.Context(), id); err != nil {
 		writeStoreError(w, err)
 		return
@@ -207,7 +237,10 @@ func (h *Handler) listEventDeliveries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deliveryWithAttempts(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
 	d, err := h.store.GetDelivery(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, err)
@@ -222,7 +255,10 @@ func (h *Handler) deliveryWithAttempts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deliveryWithRetries(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id, ok := idParam(w, r)
+	if !ok {
+		return
+	}
 	d, err := h.store.RetryDelivery(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, err)

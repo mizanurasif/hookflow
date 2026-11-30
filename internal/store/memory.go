@@ -31,6 +31,9 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{}
 }
 
+// Ping always succeeds: memory can't be unreachable.
+func (s *MemoryStore) Ping(ctx context.Context) error { return nil }
+
 /*---------------WebHook--------------------*/
 func (s *MemoryStore) CreateWebhook(ctx context.Context, name, url, secret string) (models.Webhook, error) {
 	s.mu.Lock()

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HookFlow Demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f5f6f8; color: #1d2330; }
+  header { background: #1d2330; color: #fff; padding: 12px 20px; display: flex; gap: 16px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; }
+  #health { font-size: 13px; opacity: .85; }
+  main { padding: 16px 20px; display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+  section { background: #fff; border: 1px solid #dde1e7; border-radius: 8px; padding: 12px 14px; overflow: auto; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
+  th { color: #5b6475; font-weight: 600; }
+  code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  button { font: inherit; font-size: 13px; padding: 4px 10px; border: 1px solid #b9c0cc; background: #fff; border-radius: 5px; cursor: pointer; }
+  button.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+  button:hover { filter: brightness(.95); }
+  input, textarea { font: inherit; font-size: 13px; padding: 5px 7px; border: 1px solid #b9c0cc; border-radius: 5px; box-sizing: border-box; }
+  textarea { width: 100%; height: 70px; font-family: ui-monospace, Consolas, monospace; }
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+  .pending { background: #fff4d6; color: #8a6100; }
+  .processing { background: #dcebff; color: #1b4fa8; }
+  .success { background: #dcf5e3; color: #17703a; }
+  .failed { background: #fde0e0; color: #a12424; }
+  .muted { color: #8a92a1; }
+  #msg { font-size: 13px; }
+  #msg.err { color: #a12424; }
+  #secrets { font-size: 12px; background: #fffbea; border: 1px solid #f0e2a8; padding: 8px; border-radius: 6px; display: none; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>HookFlow Demo</h1>
+  <span id="health">checking…</span>
+  <span id="msg"></span>
+</header>
+
+<main>
+  <section>
+    <h2>Webhooks</h2>
+    <div class="row">
+      <button class="primary" onclick="addReceivers()">Add receivers (/ok, /bad, /flaky)</button>
+    </div>
+    <div class="row">
+      <input id="whName" placeholder="name" size="10">
+      <input id="whURL" placeholder="http://localhost:9000/ok" size="28">
+      <button onclick="addWebhook()">Add</button>
+    </div>
+    <div id="secrets"></div>
+    <table><thead><tr><th>Name</th><th>URL</th><th>Enabled</th><th></th></tr></thead>
+      <tbody id="webhooks"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Send event</h2>
+    <div class="row">
+      <input id="evType" value="order.created" size="20">
+      <button class="primary" onclick="sendEvent()">Send event</button>
+    </div>
+    <textarea id="evPayload">{"order_id": 42, "amount": 99.5}</textarea>
+    <h2 style="margin-top:12px">Events</h2>
+    <table><thead><tr><th>Type</th><th>Payload</th><th>Created</th></tr></thead>
+      <tbody id="events"></tbody></table>
+  </section>
+
+  <section class="wide">
+    <h2>Deliveries</h2>
+    <table><thead><tr><th>Event</th><th>Webhook</th><th>Status</th><th>Attempts</th><th>Last code</th><th>Last error</th><th>Next attempt</th><th></th></tr></thead>
+      <tbody id="deliveries"></tbody></table>
+    <div id="attempts"></div>
+  </section>
+
+  <section class="wide">
+    <h2>Receiver log <span class="muted" style="font-weight:normal">(localhost:9000/received)</span></h2>
+    <table><thead><tr><th>Time</th><th>Path</th><th>Event</th><th>Answer</th><th>Signature</th><th>Body</th></tr></thead>
+      <tbody id="received"></tbody></table>
+  </section>
+</main>
+
+<script>
+const API = "/api/v1";
+const RECEIVER = "http://localhost:9000";
+let webhookNames = {}; // webhook id -> name
+let eventTypes = {};   // event id -> event type
+let openAttempts = null; // delivery id whose attempts are shown
+
+// esc makes text safe to put inside HTML.
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function time(t) { return t ? new Date(t).toLocaleTimeString() : ""; }
+function short(id) { return String(id).slice(0, 8); }
+
+function say(text, isErr) {
+  const m = document.getElementById("msg");
+  m.textContent = text;
+  m.className = isErr ? "err" : "";
+}
+
+// call sends a request to the API and returns the JSON answer (or throws with the error message).
+async function call(method, path, body) {
+  const res = await fetch(API + path, {
+    method,
+    headers: body ? {"Content-Type": "application/json"} : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error((data && data.error) || res.status + " " + res.statusText);
+  return data;
+}
+
+// ---------- actions ----------
+
+async function createWebhook(name, url) {
+  const wh = await call("POST", "/webhooks", {name, url});
+  const box = document.getElementById("secrets");
+  box.style.display = "block";
+  box.innerHTML += `<div><b>${esc(wh.name)}</b> secret (shown once): <code>${esc(wh.secret)}</code></div>`;
+}
+
+async function addReceivers() {
+  try {
+    for (const p of ["ok", "bad", "flaky"]) await createWebhook(p, `${RECEIVER}/${p}`);
+    say("3 receiver webhooks added");
+  } catch (e) { say(e.message, true); }
+  refresh();
+}
+
+async function addWebhook() {
+  try {
+    await createWebhook(document.getElementById("whName").value, document.getElementById("whURL").value);
+    say("webhook added");
+  } catch (e) { say(e.message, true); }
+  refresh();
+}
+
+async function toggleWebhook(id, enabled) {
+  try { await call("PATCH", `/webhooks/${id}`, {enabled}); } catch (e) { say(e.message, true); }
+  refresh();
+}
+
+async function deleteWebhook(id) {
+  try { await call("DELETE", `/webhooks/${id}`); say("webhook deleted"); } catch (e) { say(e.message, true); }
+  refresh();
+}
+
+async function sendEvent() {
+  let payload;
+  try { payload = JSON.parse(document.getElementById("evPayload").value); }
+  catch { say("payload is not valid JSON", true); return; }
+  try {
+    const r = await call("POST", "/events", {event_type: document.getElementById("evType").value, payload});
+    say(`event accepted (202), ${r.deliveries_created} deliveries created`);
+  } catch (e) { say(e.message, true); }
+  refresh();
+}
+
+async function retryDelivery(id) {
+  try { await call("POST", `/deliveries/${id}/retry`); say("retry scheduled"); } catch (e) { say(e.message, true); }
+  refresh();
+}
+
+function toggleAttempts(id) {
+  openAttempts = openAttempts === id ? null : id;
+  showAttempts();
+}
+
+async function showAttempts() {
+  const box = document.getElementById("attempts");
+  if (!openAttempts) { box.innerHTML = ""; return; }
+  try {
+    const r = await call("GET", `/deliveries/${openAttempts}`);
+    const rows = (r.attempts || []).map(a => `<tr>
+      <td>${a.attempt_number}</td><td>${esc(a.status_code ?? "")}</td><td>${a.duration_ms} ms</td>
+      <td>${esc(a.error ?? "")}</td><td class="mono">${esc(a.response_body ?? "")}</td><td>${time(a.attempted_at)}</td></tr>`).join("");
+    box.innerHTML = `<h2 style="margin-top:14px">Attempts for delivery <code>${short(openAttempts)}</code></h2>
+      <table><thead><tr><th>#</th><th>Code</th><th>Duration</th><th>Error</th><th>Response</th><th>At</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="muted">no attempts yet</td></tr>'}</tbody></table>`;
+  } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+}
+
+// ---------- tables ----------
+
+async function loadHealth() {
+  const h = document.getElementById("health");
+  try {
+    const r = await fetch("/health").then(r => r.json());
+    h.textContent = `API: ${r.status}, database: ${r.database}`;
+  } catch { h.textContent = "API: not reachable"; }
+}
+
+async function loadWebhooks() {
+  const list = await call("GET", "/webhooks") || [];
+  webhookNames = {};
+  list.forEach(w => webhookNames[w.id] = w.name);
+  document.getElementById("webhooks").innerHTML = list.map(w => `<tr>
+    <td>${esc(w.name)}</td><td class="mono">${esc(w.url)}</td><td>${w.enabled ? "yes" : "no"}</td>
+    <td><button onclick="toggleWebhook('${w.id}', ${!w.enabled})">${w.enabled ? "Disable" : "Enable"}</button>
+        <button onclick="deleteWebhook('${w.id}')">Delete</button></td></tr>`).join("")
+    || '<tr><td colspan="4" class="muted">no webhooks</td></tr>';
+}
+
+async function loadEventsAndDeliveries() {
+  const events = await call("GET", "/events") || [];
+  eventTypes = {};
+  events.forEach(e => eventTypes[e.id] = e.event_type);
+  document.getElementById("events").innerHTML = events.map(e => `<tr>
+    <td>${esc(e.event_type)}</td><td class="mono">${esc(JSON.stringify(e.payload))}</td><td>${time(e.created_at)}</td></tr>`).join("")
+    || '<tr><td colspan="3" class="muted">no events</td></tr>';
+
+  // No "all deliveries" endpoint: ask for each event's deliveries.
+  const perEvent = await Promise.all(events.map(e => call("GET", `/events/${e.id}/deliveries`).catch(() => [])));
+  const deliveries = perEvent.flat().sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  document.getElementById("deliveries").innerHTML = deliveries.map(d => `<tr>
+    <td>${esc(eventTypes[d.event_id] || short(d.event_id))}</td>
+    <td>${esc(webhookNames[d.webhook_id] || short(d.webhook_id))}</td>
+    <td><span class="badge ${esc(d.status)}">${esc(d.status)}</span></td>
+    <td>${d.attempts} / ${d.max_attempts}</td>
+    <td>${esc(d.last_status_code ?? "")}</td>
+    <td>${esc(d.last_error ?? "")}</td>
+    <td>${d.status === "pending" ? time(d.next_attempt_at) : ""}</td>
+    <td><button onclick="toggleAttempts('${d.id}')">Attempts</button>
+        ${d.status === "failed" ? `<button class="primary" onclick="retryDelivery('${d.id}')">Retry</button>` : ""}</td></tr>`).join("")
+    || '<tr><td colspan="8" class="muted">no deliveries</td></tr>';
+}
+
+// Expects GET /received to return [{time, path, event, status, signature, body}, ...]
+async function loadReceived() {
+  const tbody = document.getElementById("received");
+  try {
+    const list = await fetch(RECEIVER + "/received").then(r => r.json()) || [];
+    tbody.innerHTML = list.slice().reverse().map(x => `<tr>
+      <td>${time(x.time)}</td><td class="mono">${esc(x.path)}</td><td>${esc(x.event)}</td>
+      <td>${esc(x.status)}</td><td>${esc(x.signature)}</td><td class="mono">${esc(x.body)}</td></tr>`).join("")
+      || '<tr><td colspan="6" class="muted">nothing received yet</td></tr>';
+  } catch {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">receiver not reachable (is it running, with GET /received?)</td></tr>';
+  }
+}
+
+async function refresh() {
+  loadHealth();
+  loadReceived();
+  try {
+    await loadWebhooks();
+    await loadEventsAndDeliveries();
+    if (openAttempts) showAttempts();
+  } catch (e) { say(e.message, true); }
+}
+
+refresh();
+setInterval(refresh, 2000); // live view: pending -> processing -> success/failed
+</script>
+</body>
+</html>
