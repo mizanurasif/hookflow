@@ -1,5 +1,4 @@
 # Two stages: build the binary in a big Go image, then copy only the
-# binary into a tiny image. The final image has no Go, no shell, no source code.
 
 # ---- build stage ----
 FROM golang:1.27-alpine AS build
@@ -11,8 +10,14 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-# CGO_ENABLED=0: a fully static binary, so it runs without any C libraries.
+# CGO_ENABLED=0: asks Go to build without cgo.For applications whose dependencies support a pure-Go build,
+# this often produces a binary that is easier to run in minimal Linux images.
+
 # -ldflags="-s -w": drop debug info, a smaller binary.
+#This can reduce binary size by removing some debugging and symbol information.
+#Use it when smaller production binaries are useful.
+#For development or debugging builds, you may prefer keeping debugging information.
+
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/hookflow ./cmd/api
 
 # ---- run stage ----

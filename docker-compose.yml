@@ -1,4 +1,14 @@
 services:
+  hookflow:
+    image: hookflow:1.0
+    ports:
+      - 8080:8080
+    environment:
+      - DATABASE_URL=postgres://hookflow:hookflow@db:5432/hookflow?sslmode=disable
+      - ALLOW_PRIVATE_URLS=true
+    depends_on:
+      db:
+        condition: service_healthy
   db:
     image: postgres:17
     environment:
@@ -10,8 +20,10 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       # Runs migrations/*.sql in alphabetical order, ONLY when the volume is empty.
+      # a folder named migrations next to  compose.yaml and add any .sql or .sh file
       - ./migrations:/docker-entrypoint-initdb.d
     healthcheck:
+      #Periodically runs pg_isready inside the container so Docker knows when the database is actually awake and ready for connections.
       test: ["CMD-SHELL", "pg_isready -U hookflow"]
       interval: 2s
       timeout: 3s

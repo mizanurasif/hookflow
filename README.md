@@ -6,6 +6,20 @@ You register the URLs that want to hear about your events. You publish an event 
 HookFlow saves it, answers right away, and delivers it to every URL in the background,
 retrying failures with backoff and signing every request.
 
+**Contents:** [How it works](#3-how-it-works)· [API](#api) · [Run locally](#run-locally) · [Run with Docker Compose](#run-with-docker-compose)
+
+## 1. What is HookFlow?
+
+A **webhook** is an HTTP request one system sends to another when something happens:
+"order #42 was created", "payment succeeded", and so on.
+
+HookFlow is the part of a system that **sends** those webhooks:
+
+- **Clients register webhooks**: a name and a URL (`https://shop.example/hooks/orders`).
+- **Clients publish events**: an event type and a JSON payload (`order.created`, `{"order_id": 42}`).
+- **HookFlow delivers** each event to every enabled webhook, keeps a record of every attempt,
+  and retries when a receiver is down.
+
 ## Built with
 
 | Part | Choice |
@@ -19,19 +33,6 @@ retrying failures with backoff and signing every request.
 
 No message broker, no Redis, no ORM: one Go binary and one PostgreSQL database.
 
----
-
-## 1. What is HookFlow?
-
-A **webhook** is an HTTP request one system sends to another when something happens:
-"order #42 was created", "payment succeeded", and so on.
-
-HookFlow is the part of a system that **sends** those webhooks:
-
-- **Clients register webhooks**: a name and a URL (`https://shop.example/hooks/orders`).
-- **Clients publish events**: an event type and a JSON payload (`order.created`, `{"order_id": 42}`).
-- **HookFlow delivers** each event to every enabled webhook, keeps a record of every attempt,
-  and retries when a receiver is down.
 
 ## 2. What problem does it solve?
 
@@ -220,3 +221,104 @@ Logs use `log/slog` with the JSON handler. Every worker log line includes `deliv
 | `GET` | `/api/v1/events/{id}/deliveries` | Deliveries of one event |
 | `GET` | `/api/v1/deliveries/{id}` | One delivery with all its attempts |
 | `POST` | `/api/v1/deliveries/{id}/retry` | Retry a failed delivery |
+
+## Run locally
+
+**You need:** Go 1.27+ and PostgreSQL (your own install, or the one from Docker Compose: `docker compose up -d db`).
+
+
+**1. Create the database and tables** (once). With your own PostgreSQL:
+```powershell
+psql -U postgres -c "CREATE USER hookflow WITH PASSWORD 'hookflow'"
+psql -U postgres -c "CREATE DATABASE hookflow OWNER hookflow"
+psql -U hookflow -d hookflow -f migrations/001_init.sql
+```
+(With `docker compose up -d db` this step happens automatically.)
+
+**2. Start the test receiver** (terminal 1). It plays the customer's server on port 9000:
+```powershell
+go run ./cmd/receiver
+```
+
+**3. Start HookFlow** (terminal 2):
+```powershell
+$env:DATABASE_URL = "postgres://hookflow:hookflow@localhost:5432/hookflow?sslmode=disable"
+$env:ALLOW_PRIVATE_URLS = "true"   # allow webhooks to localhost (dev only)
+go run ./cmd/api
+```
+You should see `"msg":"database connected"` and `"msg":"server starting"`.
+
+**4. Open the demo:** http://localhost:8080/
+
+1. Click **Add receivers**: creates 3 webhooks → `localhost:9000/ok`, `/bad`, `/flaky`.
+2. Click **Send event**.
+3. Watch the **Deliveries** table update every 2 seconds:
+   - `ok` → **success** on the first try
+   - `bad` → **failed** at once (400 is a permanent error, no retry)
+   - `flaky` → fails twice with 500, retries after 1s and 5s, then **success**
+4. Click **Attempts** on a delivery to see every try (status code, duration, error).
+5. Click **Retry** on the failed `bad` delivery: it goes back to `pending` and is tried once more.
+6. The **Receiver log** at the bottom shows what the receiver actually got.
+
+Optional: to see `signature=VALID` on `/ok`, copy the `ok` secret shown after **Add receivers**, then restart
+the receiver with `$env:HOOKFLOW_SECRET = "whsec_..."`.
+
+**Run the tests:**
+```powershell
+go test ./...
+```
+Integration tests (real PostgreSQL) run only when `TEST_DATABASE_URL` is set. They empty all tables,
+so they need a separate database whose name contains `test`:
+```powershell
+psql -U postgres -c "CREATE DATABASE hookflow_test OWNER hookflow"
+psql -U hookflow -d hookflow_test -f migrations/001_init.sql
+$env:TEST_DATABASE_URL = "postgres://hookflow:hookflow@localhost:5432/hookflow_test?sslmode=disable"
+go test ./internal/store -v
+```
+
+## Run with Docker Compose
+
+**You need:** Docker Desktop (running) and Go (only for the test receiver).
+
+**1. Build the HookFlow image:**
+```powershell
+docker build -t hookflow:1.0 .
+```
+Run this again after every code change.
+
+**2. Start PostgreSQL and HookFlow:**
+```powershell
+docker compose up -d
+docker compose logs -f hookflow   # follow the logs (Ctrl+C to stop following)
+```
+The database tables are created automatically from `migrations/` the first time.
+
+> Port 5432 must be free. If you also run PostgreSQL on Windows, stop it or change `"5432:5432"`
+> to `"5433:5432"` in `docker-compose.yml`.
+
+**3. Start the test receiver on your machine:**
+```powershell
+go run ./cmd/receiver
+```
+
+**4. Open the demo:** http://localhost:8080/
+
+Inside a container, `localhost` means the container itself, not your PC, so the **Add receivers** button
+(which uses `localhost:9000`) can't be used here. Add the 3 webhooks with the name/URL form instead,
+using `host.docker.internal`, Docker's name for your PC:
+
+| Name | URL |
+|---|---|
+| ok | `http://host.docker.internal:9000/ok` |
+| bad | `http://host.docker.internal:9000/bad` |
+| flaky | `http://host.docker.internal:9000/flaky` |
+
+Then click **Send event** and follow steps 3–6 of the local demo above.
+
+**Stop:**
+```powershell
+docker compose down      # stop, keep the data
+docker compose down -v   # stop and delete the data (tables are re-created on the next start)
+```
+
+---
