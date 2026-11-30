@@ -92,6 +92,14 @@ func (p *Pool) loop(ctx context.Context, id int) {
 // process sends one delivery and saves success or failed.
 
 func (p *Pool) process(ctx context.Context, workerID int, job models.DeliveryJob) {
+	// logger adds these fields to every line it writes, so no log line here can miss them.
+	logger := slog.With(
+		"worker", workerID,
+		"delivery_id", job.DeliveryID,
+		"event_id", job.EventID,
+		"webhook_id", job.WebhookID,
+		"attempt", job.Attempt,
+	)
 
 	// Measure how long the receiver takes to answer.
 	start := time.Now()
@@ -110,16 +118,11 @@ func (p *Pool) process(ctx context.Context, workerID int, job models.DeliveryJob
 		bodyPtr = &responseBody
 	}
 	if err := p.store.SaveResult(ctx, job.DeliveryID, status, codePtr, nextAttemptAt, bodyPtr, errPtr, durationMs); err != nil {
-		slog.Warn("could not save result", "delivery_id", job.DeliveryID, "error", err)
+		logger.Warn("could not save result", "error", err)
 		return
 	}
 
-	slog.Info("delivery attempt",
-		"worker", workerID,
-		"delivery_id", job.DeliveryID,
-		"event_id", job.EventID,
-		"webhook_id", job.WebhookID,
-		"attempt", job.Attempt,
+	logger.Info("delivery attempt",
 		"status_code", statusCode,
 		"result", status,
 		"duration_ms", durationMs,

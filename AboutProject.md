@@ -158,3 +158,12 @@ WHERE status = 'processing'
 - Setting it back to pending makes the workers pick it up and send it again.
 
 The side effect: a possible duplicate. Maybe the crash came after the receiver got the webhook but before we saved the result. Then the receiver gets it twice. That's acceptable: it's called at-least-once delivery, and almost every webhook system works this way, including Stripe and GitHub. That's why each request carries the X-HookFlow-Delivery header: the receiver can see it has already handled that delivery ID and ignore the duplicate.
+
+
+Every integration test empties all tables first. So they refuse to run unless the database name contains "test", which protects your real hookflow data.
+
+To run them, create a separate test database once, load the schema, and point the tests at it:
+psql -U hookflow -d postgres -c "CREATE DATABASE hookflow_test OWNER hookflow"
+psql -U hookflow -d hookflow_test -f migrations/001_init.sql
+$env:TEST_DATABASE_URL = "postgres://hookflow:hookflow@localhost:5432/hookflow_test?sslmode=disable"
+go test ./internal/store -v

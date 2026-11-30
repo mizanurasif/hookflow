@@ -15,12 +15,14 @@ import (
 )
 
 type Handler struct {
-	store store.Store
+	store            store.Store
+	allowPrivateURLs bool // true only in local dev (ALLOW_PRIVATE_URLS=true)
 }
 
 // New creates a Handler that uses the given store.
-func New(s store.Store) *Handler {
-	return &Handler{store: s}
+// allowPrivateURLs lets webhooks point to localhost/private IPs (for the test receiver).
+func New(s store.Store, allowPrivateURLs bool) *Handler {
+	return &Handler{store: s, allowPrivateURLs: allowPrivateURLs}
 }
 
 func (h *Handler) Routes() http.Handler {
@@ -94,10 +96,11 @@ func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	// 5. URL must look like http://... or https://... with a host.
+	// 5. URL must look like http://... or https://... with a host,
+	//    and must not point to a private address (unless allowed).
 	//    If not, answer 400 and stop.
-	if !validURL(req.URL) {
-		writeError(w, http.StatusBadRequest, "url must be a valid http or https URL")
+	if msg := checkWebhookURL(r.Context(), req.URL, h.allowPrivateURLs); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	// 6. All input is valid. Make a random secret, e.g. "whsec_LLTGRZKAJG...".

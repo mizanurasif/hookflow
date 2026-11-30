@@ -289,6 +289,28 @@ func (s *MemoryStore) ClaimDue(ctx context.Context, now time.Time) (models.Deliv
 	return models.DeliveryJob{}, false, nil
 }
 
+// ResetStuck puts "processing" deliveries back to "pending" (see PostgresStore.ResetStuck).
+// Memory is lost on a crash anyway, so this only matters for the Store interface.
+func (s *MemoryStore) ResetStuck(ctx context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var n int64
+	now := time.Now()
+	for i := range s.deliveries {
+		d := &s.deliveries[i]
+		if d.Status != models.StatusProcessing {
+			continue
+		}
+		d.Status = models.StatusPending
+		d.Attempts = max(d.Attempts-1, 0)
+		d.NextAttemptAt = now
+		d.UpdatedAt = now
+		n++
+	}
+	return n, nil
+}
+
 // ---------- helpers (caller must hold mu) ----------
 
 func (s *MemoryStore) findEvent(id string) (models.Event, bool) {

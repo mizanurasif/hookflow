@@ -19,6 +19,9 @@ import (
 )
 
 func main() {
+	// Every slog.Info/Warn/Error in the app now prints one JSON object per line.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+
 	// ctx is cancelled when you press Ctrl+C (or the OS sends SIGTERM).
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -45,7 +48,25 @@ func main() {
 	slog.Info("database connected")
 
 	s := store.NewPostgresStore(db)
-	h := handler.New(s)
+
+	// After a crash, some deliveries can be stuck in "processing". Put them back
+	// to "pending" BEFORE the workers start, so they get sent again.
+	n, err := s.ResetStuck(ctx)
+	if err != nil {
+		slog.Error("cannot reset stuck deliveries", "error", err)
+		os.Exit(1)
+	}
+	if n > 0 {
+		slog.Info("reset stuck deliveries", "count", n)
+	}
+
+	// Only "true" turns it on. Unset (production) = private URLs are blocked.
+	allowPrivate := os.Getenv("ALLOW_PRIVATE_URLS") == "true"
+	if allowPrivate {
+		slog.Warn("ALLOW_PRIVATE_URLS is on: private webhook URLs are allowed (dev only)")
+	}
+
+	h := handler.New(s, allowPrivate)
 
 	srv := &http.Server{Addr: ":8080", Handler: h.Routes()}
 

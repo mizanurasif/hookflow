@@ -1,0 +1,7 @@
+# Files Docker should not send into the build (faster builds, no secrets in the image).
+.git
+.idea
+.env
+bin/
+*.exe
+coverage.out

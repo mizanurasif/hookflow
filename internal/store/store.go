@@ -40,6 +40,9 @@ type Store interface {
 	// ---------- used by the worker ----------
 	ClaimDue(ctx context.Context, now time.Time) (models.DeliveryJob, bool, error)
 	SaveResult(ctx context.Context, deliveryID string, status string, statusCode *int, nextAttemptAt time.Time, responseBody *string, errMsg *string, durationMs int64) error
+	// ResetStuck puts deliveries left in "processing" (after a crash) back to "pending".
+	// Call it once at startup, before the workers start. Returns how many were reset.
+	ResetStuck(ctx context.Context) (int64, error)
 }
 
 // Compile-time checks: the build fails if a store is missing a Store method.

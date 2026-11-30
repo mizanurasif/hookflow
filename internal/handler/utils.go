@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"hookflow/internal/store"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 
@@ -31,9 +33,39 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-func validURL(raw string) bool {
+// checkWebhookURL returns "" if the URL is OK, or a message for the 400 answer.
+//
+// SSRF protection: without it, anyone could register http://localhost:5432 or
+// http://169.254.169.254 (cloud metadata) and make OUR server send requests
+// into our own network. So URLs that point to private addresses are rejected,
+// unless allowPrivate is true (local development with the test receiver).
+func checkWebhookURL(ctx context.Context, raw string, allowPrivate bool) string {
 	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "url must be a valid http or https URL"
+	}
+	if allowPrivate {
+		return ""
+	}
+
+	// Turn the host name into IP addresses ("example.com" -> 93.184.215.14).
+	// If the host is already an IP ("127.0.0.1"), it comes back as-is, without DNS.
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname())
+	if err != nil || len(addrs) == 0 {
+		return "cannot resolve url host"
+	}
+	// A host can have several IPs: one private IP is enough to reject it.
+	for _, a := range addrs {
+		ip := a.IP
+		if ip.IsLoopback() || // 127.0.0.1, ::1 (this machine)
+			ip.IsPrivate() || // 10.x, 172.16-31.x, 192.168.x (local network)
+			ip.IsLinkLocalUnicast() || // 169.254.x (cloud metadata lives here)
+			ip.IsLinkLocalMulticast() ||
+			ip.IsUnspecified() { // 0.0.0.0, ::
+			return "url points to a private or internal address"
+		}
+	}
+	return ""
 }
 
 // validUUID reports whether s looks like a UUID: 36 characters,

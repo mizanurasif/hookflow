@@ -315,6 +315,31 @@ func (s *PostgresStore) ClaimDue(ctx context.Context, now time.Time) (models.Del
 	return j, true, nil
 }
 
+// ResetStuck puts every "processing" delivery back to "pending", due now.
+//
+// Why: a worker marks a delivery "processing" when it claims it. If the app
+// crashes before SaveResult, nobody will ever finish it, and ClaimDue only
+// picks "pending" rows, so it would stay stuck forever.
+//
+// attempts - 1: ClaimDue already counted the attempt, but it was never saved in
+// delivery_attempts, so we give it back. The receiver may still have got the
+// request; sending it again is fine because delivery is at-least-once.
+//
+// Only safe at startup, before the workers run: then no row is really being processed.
+func (s *PostgresStore) ResetStuck(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE deliveries
+		SET status = 'pending',
+		    attempts = GREATEST(attempts - 1, 0),
+		    next_attempt_at = NOW(),
+		    updated_at = NOW()
+		WHERE status = 'processing'`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected() // how many rows the UPDATE changed
+}
+
 // claimDueOld is the first version (4 queries in a transaction), kept for learning.
 // It works, but ClaimDue above does the same in one statement. Not used.
 func (s *PostgresStore) claimDueOld(ctx context.Context, now time.Time) (models.DeliveryJob, bool, error) {
