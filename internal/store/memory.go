@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -31,7 +32,7 @@ func NewMemoryStore() *MemoryStore {
 }
 
 /*---------------WebHook--------------------*/
-func (s *MemoryStore) CreateWebhook(name, url, secret string) models.Webhook {
+func (s *MemoryStore) CreateWebhook(ctx context.Context, name, url, secret string) (models.Webhook, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -44,15 +45,15 @@ func (s *MemoryStore) CreateWebhook(name, url, secret string) models.Webhook {
 		CreatedAt: time.Now().UTC(),
 	}
 	s.webhooks = append(s.webhooks, w)
-	return w
+	return w, nil
 }
-func (s *MemoryStore) ListWebhooks() []models.Webhook {
+func (s *MemoryStore) ListWebhooks(ctx context.Context) ([]models.Webhook, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.webhooks) // a copy, so callers can't change our data
+	return slices.Clone(s.webhooks), nil // a copy, so callers can't change our data
 }
 
-func (s *MemoryStore) GetWebhook(id string) (models.Webhook, error) {
+func (s *MemoryStore) GetWebhook(ctx context.Context, id string) (models.Webhook, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -65,7 +66,7 @@ func (s *MemoryStore) GetWebhook(id string) (models.Webhook, error) {
 
 // SetWebhookEnabled turns a webhook on or off.
 // A disabled webhook gets no new deliveries (see CreateEvent).
-func (s *MemoryStore) SetWebhookEnabled(id string, enabled bool) (models.Webhook, error) {
+func (s *MemoryStore) SetWebhookEnabled(ctx context.Context, id string, enabled bool) (models.Webhook, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -81,7 +82,7 @@ func (s *MemoryStore) SetWebhookEnabled(id string, enabled bool) (models.Webhook
 
 // DeleteWebhook removes the webhook and also its deliveries and their attempts
 // (like ON DELETE CASCADE in SQL). Otherwise its pending deliveries would stay forever.
-func (s *MemoryStore) DeleteWebhook(id string) error {
+func (s *MemoryStore) DeleteWebhook(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -110,7 +111,7 @@ func (s *MemoryStore) DeleteWebhook(id string) error {
 // CreateEvent saves the event and one pending delivery per enabled webhook.
 // It returns the event and how many deliveries were created.
 // Everything happens under one lock, so nobody sees the event without its deliveries.
-func (s *MemoryStore) CreateEvent(eventType string, payload json.RawMessage) (models.Event, int) {
+func (s *MemoryStore) CreateEvent(ctx context.Context, eventType string, payload json.RawMessage) (models.Event, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -138,15 +139,15 @@ func (s *MemoryStore) CreateEvent(eventType string, payload json.RawMessage) (mo
 		})
 		created++
 	}
-	return e, created
+	return e, created, nil
 }
-func (s *MemoryStore) ListEvents() []models.Event {
+func (s *MemoryStore) ListEvents(ctx context.Context) ([]models.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return slices.Clone(s.events)
+	return slices.Clone(s.events), nil
 }
-func (s *MemoryStore) GetEvent(id string) (models.Event, error) {
+func (s *MemoryStore) GetEvent(ctx context.Context, id string) (models.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -159,7 +160,7 @@ func (s *MemoryStore) GetEvent(id string) (models.Event, error) {
 }
 
 /*----------------------- delivery----------------*/
-func (s *MemoryStore) ListDeliveriesForEvent(eventID string) []models.Delivery {
+func (s *MemoryStore) ListDeliveriesForEvent(ctx context.Context, eventID string) ([]models.Delivery, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	deliveries := []models.Delivery{} // empty, not nil, so JSON shows [] instead of null
@@ -169,10 +170,10 @@ func (s *MemoryStore) ListDeliveriesForEvent(eventID string) []models.Delivery {
 			deliveries = append(deliveries, d)
 		}
 	}
-	return deliveries
+	return deliveries, nil
 }
 
-func (s *MemoryStore) GetDelivery(deliveryID string) (models.Delivery, error) {
+func (s *MemoryStore) GetDelivery(ctx context.Context, deliveryID string) (models.Delivery, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -184,7 +185,7 @@ func (s *MemoryStore) GetDelivery(deliveryID string) (models.Delivery, error) {
 	return models.Delivery{}, ErrNotFound
 }
 
-func (s *MemoryStore) GetDeliveryAttempt(deliveryID string) []models.DeliveryAttempt {
+func (s *MemoryStore) GetDeliveryAttempt(ctx context.Context, deliveryID string) ([]models.DeliveryAttempt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	attempts := []models.DeliveryAttempt{}
@@ -193,13 +194,13 @@ func (s *MemoryStore) GetDeliveryAttempt(deliveryID string) []models.DeliveryAtt
 			attempts = append(attempts, a)
 		}
 	}
-	return attempts
+	return attempts, nil
 }
 
-func (s *MemoryStore) RetryDelivery(id string) (models.Delivery, error) {
+func (s *MemoryStore) RetryDelivery(ctx context.Context, id string) (models.Delivery, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i  := range s.deliveries {
+	for i := range s.deliveries {
 		d := &s.deliveries[i]
 		if d.ID == id {
 			if d.Status == models.StatusFailed {
@@ -218,7 +219,7 @@ func (s *MemoryStore) RetryDelivery(id string) (models.Delivery, error) {
 	return models.Delivery{}, ErrNotFound
 }
 
-func (s *MemoryStore) SaveResult(deliveryID string, status string, statusCode *int, nextAttemptAt time.Time, responseBody *string, errMsg *string, durationMs int64) error {
+func (s *MemoryStore) SaveResult(ctx context.Context, deliveryID string, status string, statusCode *int, nextAttemptAt time.Time, responseBody *string, errMsg *string, durationMs int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -251,7 +252,7 @@ func (s *MemoryStore) SaveResult(deliveryID string, status string, statusCode *i
 	return ErrNotFound
 }
 
-func (s *MemoryStore) ClaimDue(now time.Time) (models.DeliveryJob, bool) {
+func (s *MemoryStore) ClaimDue(ctx context.Context, now time.Time) (models.DeliveryJob, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -280,9 +281,9 @@ func (s *MemoryStore) ClaimDue(now time.Time) (models.DeliveryJob, bool) {
 			Payload:     e.Payload,
 			URL:         w.URL,
 			Secret:      w.Secret,
-		}, true
+		}, true, nil
 	}
-	return models.DeliveryJob{}, false
+	return models.DeliveryJob{}, false, nil
 }
 
 // ---------- helpers (caller must hold mu) ----------

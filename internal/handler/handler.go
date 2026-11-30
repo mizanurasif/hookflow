@@ -26,7 +26,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Use(middleware.RequestID, middleware.Recoverer)
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "storage": "memory"})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	r.Route("/api/v1", func(r chi.Router) {
@@ -88,20 +88,30 @@ func (h *Handler) createWebhook(w http.ResponseWriter, r *http.Request) {
 	// 6. All input is valid. Make a random secret, e.g. "whsec_LLTGRZKAJG...".
 	//    Later it is used to sign each delivery so the receiver can trust it.
 	secret := "whsec_" + rand.Text() // random, unguessable
-	// 7. Save the webhook in the store (the slice).
+	// 7. Save the webhook in the store (the database).
 	//    The store adds ID, Enabled=true and CreatedAt, and returns the full webhook.
-	wh := h.store.CreateWebhook(req.Name, req.URL, secret)
+	//    r.Context() is cancelled if the client disconnects, which also stops the query.
+	wh, err := h.store.CreateWebhook(r.Context(), req.Name, req.URL, secret)
+	if err != nil {
+		writeStoreError(w, err) // database problem → 500
+		return
+	}
 	// 8. Answer 201 Created with the webhook AND its secret.
 	//    This is the only time the secret is shown, so the client must save it.
 	writeJSON(w, http.StatusCreated, createWebhookResponse{Webhook: wh, Secret: wh.Secret})
 }
 
 func (h *Handler) listWebhooks(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.store.ListWebhooks())
+	webhooks, err := h.store.ListWebhooks(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, webhooks)
 }
 
 func (h *Handler) getWebhook(w http.ResponseWriter, r *http.Request) {
-	wh, err := h.store.GetWebhook(chi.URLParam(r, "id"))
+	wh, err := h.store.GetWebhook(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeStoreError(w, err) // unknown id → 404
 		return
@@ -126,7 +136,7 @@ func (h *Handler) setWebhookEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wh, err := h.store.SetWebhookEnabled(chi.URLParam(r, "id"), *req.Enabled)
+	wh, err := h.store.SetWebhookEnabled(r.Context(), chi.URLParam(r, "id"), *req.Enabled)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -135,7 +145,7 @@ func (h *Handler) setWebhookEnabled(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deleteWebhook(w http.ResponseWriter, r *http.Request) {
-	if err := h.store.DeleteWebhook(chi.URLParam(r, "id")); err != nil {
+	if err := h.store.DeleteWebhook(r.Context(), chi.URLParam(r, "id")); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -164,37 +174,56 @@ func (h *Handler) createEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "payload is required")
 		return
 	}
-	event, n := h.store.CreateEvent(req.EventType, req.Payload)
+	event, n, err := h.store.CreateEvent(r.Context(), req.EventType, req.Payload)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	// 202 Accepted = saved now, delivered later by the worker.
 	writeJSON(w, http.StatusAccepted, map[string]any{"event": event, "deliveries_created": n})
 }
 
 func (h *Handler) listEvents(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.store.ListEvents())
-}
-
-func (h *Handler) listEventDeliveries(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if _, err := h.store.GetEvent(id); err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, h.store.ListDeliveriesForEvent(id))
-}
-
-func (h *Handler) deliveryWithAttempts(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	d, err := h.store.GetDelivery(id)
+	events, err := h.store.ListEvents(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"delivery": d, "attempts": h.store.GetDeliveryAttempt(id)})
+	writeJSON(w, http.StatusOK, events)
+}
+
+func (h *Handler) listEventDeliveries(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := h.store.GetEvent(r.Context(), id); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	deliveries, err := h.store.ListDeliveriesForEvent(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, deliveries)
+}
+
+func (h *Handler) deliveryWithAttempts(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	d, err := h.store.GetDelivery(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	attempts, err := h.store.GetDeliveryAttempt(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"delivery": d, "attempts": attempts})
 }
 
 func (h *Handler) deliveryWithRetries(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	d, err := h.store.RetryDelivery(id)
+	d, err := h.store.RetryDelivery(r.Context(), id)
 	if err != nil {
 		writeStoreError(w, err)
 		return

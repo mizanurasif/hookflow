@@ -64,7 +64,15 @@ func (p *Pool) loop(ctx context.Context, id int) {
 	for {
 		// Work through every delivery that is due right now.
 		for ctx.Err() == nil {
-			job, ok := p.store.ClaimDue(time.Now().UTC())
+			job, ok, err := p.store.ClaimDue(ctx, time.Now().UTC())
+			if err != nil {
+				// e.g. database down: log it and try again on the next tick.
+				// (On Ctrl+C the query is cancelled too; that is not worth a warning.)
+				if ctx.Err() == nil {
+					slog.Warn("could not claim delivery", "worker", id, "error", err)
+				}
+				break
+			}
 			if !ok {
 				break // nothing to do
 			}
@@ -101,7 +109,7 @@ func (p *Pool) process(ctx context.Context, workerID int, job models.DeliveryJob
 		codePtr = &statusCode // got an answer: code + body
 		bodyPtr = &responseBody
 	}
-	if err := p.store.SaveResult(job.DeliveryID, status, codePtr, nextAttemptAt, bodyPtr, errPtr, durationMs); err != nil {
+	if err := p.store.SaveResult(ctx, job.DeliveryID, status, codePtr, nextAttemptAt, bodyPtr, errPtr, durationMs); err != nil {
 		slog.Warn("could not save result", "delivery_id", job.DeliveryID, "error", err)
 		return
 	}

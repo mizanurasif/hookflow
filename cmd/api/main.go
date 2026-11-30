@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"hookflow/internal/handler"
 	"hookflow/internal/store"
 	"hookflow/internal/worker"
+
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver for database/sql
 )
 
 func main() {
@@ -20,8 +23,28 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// All data lives in memory for now, so it is lost on restart.
-	s := store.NewMemoryStore()
+	// Connect to PostgreSQL. DATABASE_URL looks like
+	// postgres://user:password@localhost:5432/hookflow?sslmode=disable
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		slog.Error("DATABASE_URL is not set")
+		os.Exit(1)
+	}
+	// sql.Open only checks the URL; it does not connect yet.
+	db, err := sql.Open("pgx", dbURL)
+	if err != nil {
+		slog.Error("bad DATABASE_URL", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+	// Ping really connects, so a wrong password or a stopped database fails here, at startup.
+	if err := db.PingContext(ctx); err != nil {
+		slog.Error("cannot connect to database", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("database connected")
+
+	s := store.NewPostgresStore(db)
 	h := handler.New(s)
 
 	srv := &http.Server{Addr: ":8080", Handler: h.Routes()}

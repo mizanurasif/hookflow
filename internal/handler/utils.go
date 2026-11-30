@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hookflow/internal/store"
+	"log/slog"
 	"net/http"
 	"net/url"
 )
@@ -41,6 +42,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFailed):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
+		// Log the real error for us; the client only sees "internal error".
+		slog.Error("store error", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 	}
 }
