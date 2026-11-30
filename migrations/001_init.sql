@@ -1,4 +1,4 @@
-CREATE TABLE webhooks (
+CREATE TABLE IF NOT EXISTS webhooks (
     id         UUID PRIMARY KEY,
     name       TEXT NOT NULL,
     url        TEXT NOT NULL,
@@ -8,14 +8,14 @@ CREATE TABLE webhooks (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE events (
+CREATE TABLE IF NOT EXISTS events (
     id         UUID PRIMARY KEY,
     event_type TEXT NOT NULL,
     payload    JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE deliveries (
+CREATE TABLE IF NOT EXISTS deliveries (
     id               UUID PRIMARY KEY,
     event_id         UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
     webhook_id       UUID NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
@@ -34,7 +34,7 @@ CREATE TABLE deliveries (
 CREATE INDEX idx_deliveries_pending ON deliveries (status, next_attempt_at);
 CREATE INDEX idx_deliveries_event   ON deliveries (event_id);
 
-CREATE TABLE delivery_attempts (
+CREATE TABLE IF NOT EXISTS delivery_attempts (
     id             UUID PRIMARY KEY,
     delivery_id    UUID NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
     attempt_number INT NOT NULL,

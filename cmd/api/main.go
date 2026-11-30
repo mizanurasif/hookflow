@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,16 +14,59 @@ import (
 	"hookflow/internal/handler"
 	"hookflow/internal/store"
 	"hookflow/internal/worker"
+
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver for database/sql
 )
 
 func main() {
+	// Every slog.Info/Warn/Error in the app now prints one JSON object per line.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+
 	// ctx is cancelled when you press Ctrl+C (or the OS sends SIGTERM).
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// All data lives in memory for now, so it is lost on restart.
-	s := store.NewMemoryStore()
-	h := handler.New(s)
+	// Connect to PostgreSQL. DATABASE_URL looks like
+	// postgres://user:password@localhost:5432/hookflow?sslmode=disable
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		slog.Error("DATABASE_URL is not set")
+		os.Exit(1)
+	}
+	// sql.Open only checks the URL; it does not connect yet.
+	db, err := sql.Open("pgx", dbURL)
+	if err != nil {
+		slog.Error("bad DATABASE_URL", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+	// Ping really connects, so a wrong password or a stopped database fails here, at startup.
+	if err := db.PingContext(ctx); err != nil {
+		slog.Error("cannot connect to database", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("database connected")
+
+	s := store.NewPostgresStore(db)
+
+	// After a crash, some deliveries can be stuck in "processing". Put them back
+	// to "pending" BEFORE the workers start, so they get sent again.
+	n, err := s.ResetStuck(ctx)
+	if err != nil {
+		slog.Error("cannot reset stuck deliveries", "error", err)
+		os.Exit(1)
+	}
+	if n > 0 {
+		slog.Info("reset stuck deliveries", "count", n)
+	}
+
+	// Only "true" turns it on. Unset (production) = private URLs are blocked.
+	allowPrivate := os.Getenv("ALLOW_PRIVATE_URLS") == "true"
+	if allowPrivate {
+		slog.Warn("ALLOW_PRIVATE_URLS is on: private webhook URLs are allowed (dev only)")
+	}
+
+	h := handler.New(s, allowPrivate)
 
 	srv := &http.Server{Addr: ":8080", Handler: h.Routes()}
 
